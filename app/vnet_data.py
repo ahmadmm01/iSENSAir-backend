@@ -91,6 +91,7 @@ class VNetData:
         self._directory_lock = Lock()
         self._stations = None
         self._map_coordinates: dict[str, tuple[float, float]] = {}
+        self._gateway_statuses: dict[str, str] = {}
         self._directory_until = 0.0
         self._tags_cache = {}
         self._station_locks = {station.id: Lock() for station in STATIONS}
@@ -103,7 +104,12 @@ class VNetData:
             if self._stations is not None and time.monotonic() < self._directory_until:
                 return self._stations
             try:
-                devices = self._client.devices()
+                try:
+                    devices = self._client.devices()
+                except VNetError:
+                    self._gateway_statuses = {}
+                    raise
+                self._gateway_statuses = {box_id: device.gateway_status for box_id, device in devices.items()}
                 # A device can have a valid map pin before it has any history tags.
                 self._map_coordinates = {
                     box_id: device.coordinates
@@ -142,6 +148,10 @@ class VNetData:
     def cached_coordinates(self) -> dict[str, tuple[float, float]]:
         with self._directory_lock:
             return self._map_coordinates.copy()
+
+    def cached_gateway_statuses(self) -> dict[str, str]:
+        with self._directory_lock:
+            return self._gateway_statuses.copy()
 
     def _page(
         self,

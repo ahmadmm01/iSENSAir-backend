@@ -78,6 +78,7 @@ class Device:
     devtype: int
     machine_code: str | None
     coordinates: tuple[float, float] | None = field(default=None, compare=False)
+    gateway_status: str = field(default="unknown", compare=False)
 
 
 def _map_coordinates(value: object) -> tuple[float, float] | None:
@@ -105,7 +106,8 @@ def _nested_devices(entries):
         else:
             box_id = None
         if box_id is not None and str(devtype) in {"0", "1"}:
-            yield Device(str(box_id), name, int(devtype), machine_code, _map_coordinates(entry.get("map")))
+            status = {"1": "online", "0": "offline"}.get(str(entry.get("state")), "unknown")
+            yield Device(str(box_id), name, int(devtype), machine_code, _map_coordinates(entry.get("map")), status)
         for field in ("children", "boxList"):
             if field in entry and entry[field] is not None:
                 yield from _nested_devices(rows(entry, field))
@@ -195,8 +197,11 @@ class VNetClient:
         devices = {}
         for device in _nested_devices(entries):
             previous = devices.get(device.box_id)
-            if previous is not None and device.coordinates is None:
-                device = replace(device, coordinates=previous.coordinates)
+            if previous is not None:
+                if device.coordinates is None:
+                    device = replace(device, coordinates=previous.coordinates)
+                if device.gateway_status == "unknown":
+                    device = replace(device, gateway_status=previous.gateway_status)
             devices[device.box_id] = device
         return devices
 

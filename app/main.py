@@ -161,6 +161,7 @@ def get_stations():
     if source == "sftp":
         supported.discard("telum")
     coordinates = vnet_data.cached_coordinates() if vnet_data is not None else {}
+    gateway_statuses = vnet_data.cached_gateway_statuses() if vnet_data is not None else {}
     stations = []
     for station in STATIONS:
         vnet_pin = coordinates.get(station.box_id)
@@ -171,6 +172,7 @@ def get_stations():
                 "name": station.name,
                 "tag": station.tag,
                 "gatewayId": station.box_id,
+                "gatewayStatus": gateway_statuses.get(station.box_id, "unknown"),
                 "latitude": latitude,
                 "longitude": longitude,
                 "coordinateSource": "vnet" if vnet_pin is not None else "catalog",

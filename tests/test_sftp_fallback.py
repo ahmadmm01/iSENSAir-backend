@@ -1,4 +1,6 @@
+import csv
 import unittest
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from fastapi import HTTPException
@@ -48,6 +50,29 @@ class SftpFallbackTests(unittest.TestCase):
             result = main.get_latest("semantan")
         self.assertEqual(result["source"], "vnet")
         self.assertTrue(result["stale"])
+
+    def test_sftp_latest_and_history_include_malaysia_offset(self):
+        self.vnet.latest.side_effect = VNetError("Outage")
+        self.vnet.history.side_effect = VNetError("Outage")
+        filename = "SemantanDataLogger_20260914.csv"
+
+        def download_csv(location, name, path):
+            self.assertEqual((location, name), ("semantan", filename))
+            with open(path, "w", newline="", encoding="utf-8") as stream:
+                writer = csv.writer(stream)
+                writer.writerow(["Timestamp", "Device ID", *[""] * 19])
+                writer.writerow(["14/09/2026, 13:54:22", "Semantan", "6.5", *[""] * 18])
+
+        with patch.object(main.sftp_client, "download_file", side_effect=download_csv), patch.object(
+            main.sftp_client, "list_files", return_value=[SimpleNamespace(filename=filename)],
+        ):
+            latest = main.get_latest("semantan")
+            history = main.get_by_date_range("semantan", "2026-09-14", "2026-09-14")
+
+        self.assertEqual(latest["source"], "sftp")
+        self.assertEqual(history["source"], "sftp")
+        self.assertEqual(latest["latest"]["timestamp"], "2026-09-14T13:54:22+08:00")
+        self.assertEqual(history["data"], [latest["latest"]])
 
     def test_directory_and_history_use_backup_on_upstream_failure(self):
         self.vnet.stations.side_effect = VNetError("Outage")

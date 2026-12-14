@@ -81,12 +81,31 @@ class ClientTests(unittest.TestCase):
         self.assertEqual(devices["1"].coordinates, (3.476669281051174, 102.09256624897135))
         self.assertTrue(all(devices[key].coordinates is None for key in ("2", "3", "4", "5", "6")))
 
+    def test_duplicate_devices_retain_known_gateway_status(self):
+        client = VNetClient("test-alias", "test-password")
+        with patch.object(client, "_read", return_value={
+            "list": [{"boxList": [
+                {"boxId": "1", "devType": 0, "state": 1},
+                {"boxId": "2", "devType": 0, "state": 1},
+                {"boxId": "3", "devType": 0},
+            ]}],
+            "boxList": [
+                {"id": "1", "boxType": 0},
+                {"id": "2", "boxType": 0, "state": "0"},
+                {"id": "3", "boxType": 0, "state": "1"},
+            ],
+        }):
+            devices = client.devices()
+        self.assertEqual({key: device.gateway_status for key, device in devices.items()}, {
+            "1": "online", "2": "offline", "3": "online",
+        })
+
 
 class VNetDataTests(unittest.TestCase):
     def setUp(self):
         self.client = Mock()
         self.client.devices.return_value = {
-            "10007321": Device("10007321", "Renamed Semantan", 0, None),
+            "10007321": Device("10007321", "Renamed Semantan", 0, None, gateway_status="online"),
             "10027609": Device("10027609", "Telum", 0, None, (4.5792, 101.3703)),
         }
         self.client.history_tags.side_effect = lambda device: ([
@@ -101,11 +120,13 @@ class VNetDataTests(unittest.TestCase):
         self.assertEqual(list(self.service.stations()), ["semantan"])
         self.assertEqual(self.station.device.name, "Renamed Semantan")
         self.assertEqual(self.service.cached_coordinates(), {"10027609": (4.5792, 101.3703)})
+        self.assertEqual(self.service.cached_gateway_statuses()["10007321"], "online")
         self.client.devices.assert_called_once()
         self.service._directory_until = 0
         self.client.devices.side_effect = VNetError("upstream offline")
         self.assertEqual(list(self.service.stations()), ["semantan"])
         self.assertEqual(self.service.cached_coordinates(), {"10027609": (4.5792, 101.3703)})
+        self.assertEqual(self.service.cached_gateway_statuses(), {})
         self.service._directory_until = 0
         self.client.devices.side_effect = None
         self.client.devices.return_value = {}

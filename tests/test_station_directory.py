@@ -4,7 +4,8 @@ from unittest.mock import Mock, patch
 from starlette.requests import Request
 
 from app import main
-from app.vnet_client import VNetError
+from app.vnet_client import Device, VNetError
+from app.vnet_data import VNetData
 
 
 class StationDirectoryTests(unittest.TestCase):
@@ -12,6 +13,7 @@ class StationDirectoryTests(unittest.TestCase):
         vnet = Mock()
         vnet.stations.return_value = dict.fromkeys(("semantan", "kechau", "bilut"))
         vnet.cached_coordinates.return_value = {}
+        vnet.cached_gateway_statuses.return_value = {"10027609": "online"}
         with patch.object(main, "vnet_data", vnet):
             response = main.get_stations()
             legacy = main.get_status(Request({"type": "http", "headers": []}))
@@ -27,9 +29,12 @@ class StationDirectoryTests(unittest.TestCase):
             ],
         )
         self.assertTrue(all(station["coordinateSource"] == "catalog" for station in response["stations"]))
+        self.assertEqual(response["stations"][0]["gatewayStatus"], "online")
+        self.assertFalse(response["stations"][0]["feedAvailable"])
 
     def test_vnet_map_positions_are_used_even_without_a_linked_feed(self):
         vnet = Mock()
+        vnet.cached_gateway_statuses.return_value = {}
         vnet.stations.return_value = dict.fromkeys(("semantan",))
         vnet.cached_coordinates.return_value = {
             "10007321": (3.476669281051174, 102.09256624897135),
@@ -46,6 +51,7 @@ class StationDirectoryTests(unittest.TestCase):
 
     def test_failed_telemetry_does_not_remove_markers(self):
         vnet = Mock()
+        vnet.cached_gateway_statuses.return_value = {}
         vnet.stations.side_effect = VNetError("Offline")
         vnet.cached_coordinates.return_value = {"9576": (5.161999485550667, 100.51497111060786)}
         with patch.object(main, "vnet_data", vnet), patch.object(main, "backup_locations", return_value=()):
@@ -64,3 +70,19 @@ class StationDirectoryTests(unittest.TestCase):
             {station["id"] for station in response["stations"] if station["feedAvailable"]},
             {"semantan", "kechau", "bilut"},
         )
+
+    def test_history_tag_failure_does_not_hide_gateway_status(self):
+        client = Mock()
+        client.devices.return_value = {
+            "10007321": Device("10007321", "Semantan", 0, None, gateway_status="online"),
+        }
+        client.history_tags.side_effect = VNetError("History unavailable", "503")
+        with patch.object(main, "vnet_data", VNetData(client)), patch.object(
+            main, "backup_locations", return_value=(),
+        ):
+            response = main.get_stations()
+
+        semantan = next(station for station in response["stations"] if station["id"] == "semantan")
+        self.assertEqual(response["source"], "unavailable")
+        self.assertIsNone(semantan["feedAvailable"])
+        self.assertEqual(semantan["gatewayStatus"], "online")

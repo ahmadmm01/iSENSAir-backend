@@ -1,6 +1,8 @@
 import csv
 from datetime import datetime
 
+from app.vnet_client import MALAYSIA_TIME
+
 EXPECTED_COLUMNS = 21
 
 
@@ -20,7 +22,8 @@ def safe_int(value):
 
 def parse_timestamp(value: str):
     try:
-        return datetime.strptime(value.strip('"'), "%d/%m/%Y, %H:%M:%S").isoformat()
+        timestamp = datetime.strptime(value.strip('"'), "%d/%m/%Y, %H:%M:%S")
+        return timestamp.replace(tzinfo=MALAYSIA_TIME).isoformat()
     except:
         return None
 
