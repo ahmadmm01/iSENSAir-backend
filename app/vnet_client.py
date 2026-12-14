@@ -4,7 +4,7 @@ import hashlib
 import json
 import re
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from threading import Lock
@@ -77,6 +77,19 @@ class Device:
     name: str | None
     devtype: int
     machine_code: str | None
+    coordinates: tuple[float, float] | None = field(default=None, compare=False)
+
+
+def _map_coordinates(value: object) -> tuple[float, float] | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        longitude, latitude = map(float, value.split(","))
+    except ValueError:
+        return None
+    if -90 <= latitude <= 90 and -180 <= longitude <= 180:
+        return latitude, longitude
+    return None
 
 
 def _nested_devices(entries):
@@ -92,7 +105,7 @@ def _nested_devices(entries):
         else:
             box_id = None
         if box_id is not None and str(devtype) in {"0", "1"}:
-            yield Device(str(box_id), name, int(devtype), machine_code)
+            yield Device(str(box_id), name, int(devtype), machine_code, _map_coordinates(entry.get("map")))
         for field in ("children", "boxList"):
             if field in entry and entry[field] is not None:
                 yield from _nested_devices(rows(entry, field))
@@ -179,7 +192,13 @@ class VNetClient:
         entries = rows(result, "list")
         if "boxList" in result and result["boxList"] is not None:
             entries = [*entries, *rows(result, "boxList")]
-        return {device.box_id: device for device in _nested_devices(entries)}
+        devices = {}
+        for device in _nested_devices(entries):
+            previous = devices.get(device.box_id)
+            if previous is not None and device.coordinates is None:
+                device = replace(device, coordinates=previous.coordinates)
+            devices[device.box_id] = device
+        return devices
 
     def device_state(self, device: Device) -> dict:
         if not device.machine_code:

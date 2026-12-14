@@ -160,21 +160,24 @@ def get_stations():
     # Telum's legacy SFTP path is an alias to Semantan, not a station feed.
     if source == "sftp":
         supported.discard("telum")
-    return {
-        "stations": [
+    coordinates = vnet_data.cached_coordinates() if vnet_data is not None else {}
+    stations = []
+    for station in STATIONS:
+        vnet_pin = coordinates.get(station.box_id)
+        latitude, longitude = vnet_pin if vnet_pin is not None else (station.latitude, station.longitude)
+        stations.append(
             {
                 "id": station.id,
                 "name": station.name,
                 "tag": station.tag,
                 "gatewayId": station.box_id,
-                "latitude": station.latitude,
-                "longitude": station.longitude,
+                "latitude": latitude,
+                "longitude": longitude,
+                "coordinateSource": "vnet" if vnet_pin is not None else "catalog",
                 "feedAvailable": None if source == "unavailable" else station.id in supported,
             }
-            for station in STATIONS
-        ],
-        "source": source,
-    }
+        )
+    return {"stations": stations, "source": source}
 
 
 # ===============================

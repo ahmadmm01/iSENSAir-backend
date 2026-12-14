@@ -90,6 +90,7 @@ class VNetData:
         self._client = client
         self._directory_lock = Lock()
         self._stations = None
+        self._map_coordinates: dict[str, tuple[float, float]] = {}
         self._directory_until = 0.0
         self._tags_cache = {}
         self._station_locks = {station.id: Lock() for station in STATIONS}
@@ -103,6 +104,12 @@ class VNetData:
                 return self._stations
             try:
                 devices = self._client.devices()
+                # A device can have a valid map pin before it has any history tags.
+                self._map_coordinates = {
+                    box_id: device.coordinates
+                    for box_id, device in devices.items()
+                    if device.coordinates is not None
+                }
                 stations = {}
                 for station in STATIONS:
                     if station.box_id not in devices:
@@ -131,6 +138,10 @@ class VNetData:
             self._stations = stations
             self._directory_until = time.monotonic() + DIRECTORY_TTL
             return stations
+
+    def cached_coordinates(self) -> dict[str, tuple[float, float]]:
+        with self._directory_lock:
+            return self._map_coordinates.copy()
 
     def _page(
         self,

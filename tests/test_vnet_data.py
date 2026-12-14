@@ -62,13 +62,32 @@ class ClientTests(unittest.TestCase):
                 "2": Device("2", "Second", 0, "b"),
             })
 
+    def test_map_coordinates_are_parsed_in_longitude_latitude_order(self):
+        client = VNetClient("test-alias", "test-password")
+        fields = {
+            "1": "102.09256624897135,3.476669281051174",
+            "2": "",
+            "3": "105,91",
+            "4": "NaN,3",
+            "5": "no map",
+            "6": "100,2,3",
+        }
+        entries = [{"boxId": key, "devType": 0, "map": value} for key, value in fields.items()]
+        with patch.object(client, "_read", return_value={
+            "list": [{"boxList": entries}],
+            "boxList": [{"id": "1", "boxType": 0}],
+        }):
+            devices = client.devices()
+        self.assertEqual(devices["1"].coordinates, (3.476669281051174, 102.09256624897135))
+        self.assertTrue(all(devices[key].coordinates is None for key in ("2", "3", "4", "5", "6")))
+
 
 class VNetDataTests(unittest.TestCase):
     def setUp(self):
         self.client = Mock()
         self.client.devices.return_value = {
             "10007321": Device("10007321", "Renamed Semantan", 0, None),
-            "10027609": Device("10027609", "Telum", 0, None),
+            "10027609": Device("10027609", "Telum", 0, None, (4.5792, 101.3703)),
         }
         self.client.history_tags.side_effect = lambda device: ([
             {"monitorName": "PH_SENSOR", "monitorId": 1, "groupId": 3},
@@ -81,14 +100,17 @@ class VNetDataTests(unittest.TestCase):
     def test_directory_uses_device_id_and_refreshes_after_outage(self):
         self.assertEqual(list(self.service.stations()), ["semantan"])
         self.assertEqual(self.station.device.name, "Renamed Semantan")
+        self.assertEqual(self.service.cached_coordinates(), {"10027609": (4.5792, 101.3703)})
         self.client.devices.assert_called_once()
         self.service._directory_until = 0
         self.client.devices.side_effect = VNetError("upstream offline")
         self.assertEqual(list(self.service.stations()), ["semantan"])
+        self.assertEqual(self.service.cached_coordinates(), {"10027609": (4.5792, 101.3703)})
         self.service._directory_until = 0
         self.client.devices.side_effect = None
         self.client.devices.return_value = {}
         self.assertEqual(self.service.stations(), {})
+        self.assertEqual(self.service.cached_coordinates(), {})
 
     def test_latest_joins_older_pages_and_ignores_invalid_rows(self):
         self.client.history_page.side_effect = [

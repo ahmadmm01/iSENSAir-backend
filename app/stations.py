@@ -1,4 +1,4 @@
-"""Station identities and map coordinates maintained by iSENSAir."""
+"""Stable station identities and backup coordinates maintained by iSENSAir."""
 
 from dataclasses import dataclass
 
