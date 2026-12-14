@@ -1,17 +1,23 @@
+from contextlib import contextmanager
+from socket import create_connection
+
 import paramiko
 from app.config import settings
 
 
 class SFTPClient:
 
+    @contextmanager
     def connect(self):
-        transport = paramiko.Transport((settings.SFTP_HOST, settings.SFTP_PORT))
-        transport.connect(
-            username=settings.SFTP_USERNAME, password=settings.SFTP_PASSWORD
-        )
-
-        sftp = paramiko.SFTPClient.from_transport(transport)
-        return sftp, transport
+        with create_connection((settings.SFTP_HOST, settings.SFTP_PORT), timeout=8) as sock:
+            with paramiko.Transport(sock) as transport:
+                transport.banner_timeout = 8
+                transport.auth_timeout = 8
+                transport.channel_timeout = 8
+                transport.connect(username=settings.SFTP_USERNAME, password=settings.SFTP_PASSWORD)
+                with paramiko.SFTPClient.from_transport(transport) as sftp:
+                    sftp.get_channel().settimeout(10)
+                    yield sftp
 
     def list_files(self, location: str):
 
@@ -20,12 +26,8 @@ class SFTPClient:
 
         path = settings.LOCATIONS[location]["path"]
 
-        sftp, transport = self.connect()
-        files = sftp.listdir_attr(path)
-        sftp.close()
-        transport.close()
-
-        return files
+        with self.connect() as sftp:
+            return sftp.listdir_attr(path)
 
     def download_file(self, location: str, filename: str, local_path: str):
 
@@ -35,7 +37,5 @@ class SFTPClient:
         path = settings.LOCATIONS[location]["path"]
         remote_file = f"{path}/{filename}"
 
-        sftp, transport = self.connect()
-        sftp.get(remote_file, local_path)
-        sftp.close()
-        transport.close()
+        with self.connect() as sftp:
+            sftp.get(remote_file, local_path)

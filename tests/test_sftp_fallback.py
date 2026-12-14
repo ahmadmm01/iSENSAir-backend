@@ -1,0 +1,72 @@
+import unittest
+from unittest.mock import Mock, patch
+
+from fastapi import HTTPException
+from starlette.requests import Request
+
+from app import main
+from app.vnet_client import VNetError
+
+
+class SftpFallbackTests(unittest.TestCase):
+    def setUp(self):
+        main.backup_cache.clear()
+        self.addCleanup(main.backup_cache.clear)
+        self.vnet = Mock()
+        self.vnet.stations.return_value = {"semantan": object(), "telum": object()}
+        self.vnet.cached_latest.return_value = None
+        self.enterContext(patch.object(main, "vnet_data", self.vnet))
+        self.enterContext(patch.multiple(
+            main.settings, SFTP_HOST="test", SFTP_USERNAME="test", SFTP_PASSWORD="test",
+        ))
+
+    def test_healthy_vnet_and_empty_data_do_not_contact_sftp(self):
+        self.vnet.latest.return_value = {"timestamp": "2026-12-14T09:00:00+08:00"}
+        with patch.object(main, "read_sftp_latest") as read:
+            self.assertEqual(main.get_latest("semantan")["source"], "vnet")
+            self.vnet.latest.return_value = None
+            with self.assertRaises(HTTPException) as error:
+                main.get_latest("semantan")
+            self.assertEqual(error.exception.status_code, 404)
+            read.assert_not_called()
+
+    def test_quota_falls_back_and_reloads_share_sftp_response(self):
+        self.vnet.latest.side_effect = VNetError("Budget reached", "429")
+        with patch.object(main, "read_sftp_latest", return_value={
+            "source": "sftp", "latest": {"timestamp": "2026-12-14T09:00:00"},
+        }) as read:
+            self.assertEqual(main.get_latest("semantan")["source"], "sftp")
+            self.assertEqual(main.get_latest("semantan")["source"], "sftp")
+            read.assert_called_once_with("semantan")
+
+    def test_old_sftp_sample_does_not_replace_newer_cached_vnet_sample(self):
+        self.vnet.latest.side_effect = VNetError("Outage")
+        self.vnet.cached_latest.return_value = {"timestamp": "2026-12-14T09:00:00+08:00"}
+        with patch.object(main, "read_sftp_latest", return_value={
+            "source": "sftp", "latest": {"timestamp": "2026-09-14T09:00:00"},
+        }):
+            result = main.get_latest("semantan")
+        self.assertEqual(result["source"], "vnet")
+        self.assertTrue(result["stale"])
+
+    def test_directory_and_history_use_backup_on_upstream_failure(self):
+        self.vnet.stations.side_effect = VNetError("Outage")
+        request = Request({"type": "http", "headers": []})
+        directory = main.get_status(request)
+        self.assertEqual(directory["source"], "sftp")
+        self.assertEqual(directory["locations"], ["semantan", "kechau", "bilut"])
+        with patch.object(main, "read_sftp_history", return_value={"source": "sftp"}) as read:
+            history = main.get_by_date_range("semantan", "2026-09-17", "2026-09-18")
+            self.assertEqual(history["source"], "sftp")
+            self.assertEqual(read.call_args.args[:3], ("semantan", "2026-09-17", "2026-09-18"))
+
+    def test_unavailable_or_unsafe_backup_preserves_the_original_failure(self):
+        self.vnet.latest.side_effect = VNetError("Budget reached", "429")
+        with patch.object(main, "read_sftp_latest", side_effect=OSError("offline")) as read:
+            with self.assertRaises(VNetError):
+                main.get_latest("telum")
+            read.assert_not_called()
+            with self.assertRaises(VNetError) as error:
+                main.get_latest("semantan")
+            self.assertEqual(error.exception.code, "429")
+            read.assert_called_once_with("semantan")

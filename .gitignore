@@ -50,3 +50,4 @@ Thumbs.db
 # Generated API Schema
 # ===============================
 openapi.json
+.vnet-quota.sqlite3*
