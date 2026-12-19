@@ -147,6 +147,32 @@ class VNetDataTests(unittest.TestCase):
         self.assertEqual(self.service.latest("semantan", self.station), latest)
         self.assertEqual(self.client.history_page.call_count, 4)
 
+    def test_realtime_cache_preserves_quota_failure(self):
+        self.client.realtime_groups.side_effect = VNetError("Quota reached", "429")
+        for _ in range(2):
+            with self.assertRaises(VNetError) as error:
+                self.service.realtime("semantan")
+            self.assertEqual(error.exception.code, "429")
+        self.client.realtime_groups.assert_called_once()
+
+    def test_active_realtime_refreshes_at_ten_minutes_without_changing_dashboard_ttl(self):
+        self.client.realtime_groups.return_value = [{"groupId": 1}]
+        self.client.realtime_data.side_effect = [
+            {"list": [{"monitorName": "DO SENSOR", "value": "0.00"}]},
+            {"list": [{"monitorName": "DO SENSOR", "value": "0.20"}]},
+        ]
+        with patch("app.vnet_data.time.monotonic", return_value=1) as clock:
+            first = self.service.realtime("semantan", refresh=True)
+            for minute in range(1, 10):
+                clock.return_value = 1 + minute * 60
+                self.assertEqual(self.service.realtime("semantan", refresh=True), first)
+            clock.return_value = 601
+            self.assertEqual(self.service.realtime("semantan"), first)
+            second = self.service.realtime("semantan", refresh=True)
+            self.assertEqual(second["preview"]["oxygen"], "0.20")
+            self.assertEqual(self.service.realtime("semantan", refresh=True), second)
+        self.assertEqual(self.client.realtime_data.call_count, 2)
+
     def test_history_loads_all_pages_and_keeps_exact_timestamp(self):
         self.client.history_page.side_effect = [
             history_page("6.54", SECOND, pages=2),

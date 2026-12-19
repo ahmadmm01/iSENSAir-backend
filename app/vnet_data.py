@@ -32,6 +32,8 @@ ROW_FIELDS = (
 DIRECTORY_TTL = 60 * 60
 TAGS_TTL = 24 * 60 * 60
 LATEST_TTL = 60 * 60
+REALTIME_TTL = 60 * 60
+REALTIME_REFRESH_TTL = 10 * 60
 PAGE_SIZE = 100
 LATEST_LOOKBACK_PAGES = 12
 
@@ -90,6 +92,7 @@ class VNetData:
         self._client = client
         self._directory_lock = Lock()
         self._stations = None
+        self._devices: dict[str, Device] = {}
         self._map_coordinates: dict[str, tuple[float, float]] = {}
         self._gateway_statuses: dict[str, str] = {}
         self._directory_until = 0.0
@@ -97,6 +100,8 @@ class VNetData:
         self._station_locks = {station.id: Lock() for station in STATIONS}
         self._latest_cache = {}
         self._latest_errors = {}
+        self._realtime_cache = {}
+        self._realtime_errors = {}
         self._history_cache = {station.id: OrderedDict() for station in STATIONS}
 
     def stations(self) -> dict[str, Station]:
@@ -109,6 +114,7 @@ class VNetData:
                 except VNetError:
                     self._gateway_statuses = {}
                     raise
+                self._devices = devices
                 self._gateway_statuses = {box_id: device.gateway_status for box_id, device in devices.items()}
                 # A device can have a valid map pin before it has any history tags.
                 self._map_coordinates = {
@@ -211,6 +217,59 @@ class VNetData:
         with self._station_locks[location]:
             cached = self._latest_cache.get(location)
             return cached[2] if cached and cached[0] == station else None
+
+    def realtime(self, location: str, *, refresh: bool = False) -> dict | None:
+        station = next(station for station in STATIONS if station.id == location)
+        try:
+            self.stations()
+        except VNetError:
+            if station.box_id not in self._devices:
+                raise
+        device = self._devices.get(station.box_id)
+        if device is None:
+            return None
+
+        with self._station_locks[location]:
+            cached = self._realtime_cache.get(location)
+            ttl = REALTIME_REFRESH_TTL if refresh else REALTIME_TTL
+            if cached and cached[0] == device and time.monotonic() - cached[1] < ttl:
+                return cached[2]
+            error = self._realtime_errors.get(location)
+            if error and error[0] == device and time.monotonic() < error[1]:
+                raise VNetError(*error[2])
+
+            try:
+                groups = self._client.realtime_groups(device)
+                readings = []
+                for group in groups:
+                    if group.get("groupId") is None:
+                        continue
+                    data = self._client.realtime_data(device, group["groupId"])
+                    for entry in rows(data, "list") if data else []:
+                        name = entry.get("monitorName")
+                        value = entry.get("value")
+                        if isinstance(name, str) and name.strip():
+                            readings.append({
+                                "name": name,
+                                "value": str(value) if value is not None and str(value).strip() else None,
+                            })
+            except VNetError as exc:
+                self._realtime_errors[location] = device, time.monotonic() + REALTIME_REFRESH_TTL, (str(exc), exc.code)
+                raise
+            result = {
+                "source": "vnet",
+                "kind": "realtime",
+                "sampledAt": None,
+                "fetchedAt": datetime.now(MALAYSIA_TIME).isoformat(),
+                "readings": readings,
+                "preview": {
+                    "pH": next((item["value"] for item in readings if item["name"].upper() in {"PH_SENSOR", "PH_VALUE"}), None),
+                    "oxygen": next((item["value"] for item in readings if item["name"].upper() in {"DO_SENSOR", "DO SENSOR"}), None),
+                },
+            } if readings else None
+            self._realtime_errors.pop(location, None)
+            self._realtime_cache[location] = device, time.monotonic(), result
+            return result
 
     def _load_latest(self, station: Station) -> dict | None:
         readings = {}

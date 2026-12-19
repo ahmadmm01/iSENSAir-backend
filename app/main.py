@@ -179,7 +179,7 @@ def get_stations():
                 "feedAvailable": None if source == "unavailable" else station.id in supported,
             }
         )
-    return {"stations": stations, "source": source}
+    return {"stations": stations, "source": source, "realtimeEnabled": vnet_data is not None}
 
 
 # ===============================
@@ -270,6 +270,16 @@ def latest_response(location, record, source, *, file="", stale=False):
         "servedAt": datetime.now(MALAYSIA_TIME).isoformat(),
         "stale": stale,
     }
+
+
+@app.get("/realtime")
+def get_realtime(location: str = Query(..., examples=["bilut"]), refresh: bool = False):
+    if vnet_data is None or not any(station.id == location for station in STATIONS):
+        raise HTTPException(status_code=404, detail="Real-time feed unavailable")
+    result = vnet_data.realtime(location, refresh=refresh)
+    if result is None:
+        raise HTTPException(status_code=404, detail="Real-time feed unavailable")
+    return result
 
 
 def read_sftp_latest(location):

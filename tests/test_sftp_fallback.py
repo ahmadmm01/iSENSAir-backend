@@ -35,6 +35,32 @@ class SftpFallbackTests(unittest.TestCase):
             self.assertEqual(result["sampledAt"], backup["sampledAt"])
             read.assert_called_once_with("semantan")
 
+    def test_realtime_zero_wins_and_does_not_fill_missing_tags_from_history(self):
+        realtime = {
+            "kind": "realtime",
+            "source": "vnet",
+            "sampledAt": None,
+            "readings": [{"name": "DO SENSOR", "value": "0.00"}, {"name": "PH_SENSOR", "value": None}],
+        }
+        self.vnet.realtime.return_value = realtime
+        with patch.object(main, "read_sftp_latest") as read:
+            self.assertEqual(main.get_realtime("telum"), realtime)
+            self.vnet.latest.assert_not_called()
+            read.assert_not_called()
+
+    def test_empty_and_failed_realtime_do_not_fall_back_to_history(self):
+        self.vnet.realtime.return_value = None
+        with patch.object(main, "read_sftp_latest") as read:
+            with self.assertRaises(HTTPException) as missing:
+                main.get_realtime("semantan")
+            self.assertEqual(missing.exception.status_code, 404)
+            self.vnet.realtime.side_effect = VNetError("Quota reached", "429")
+            with self.assertRaises(VNetError) as error:
+                main.get_realtime("semantan")
+            self.assertEqual(error.exception.code, "429")
+            self.vnet.latest.assert_not_called()
+            read.assert_not_called()
+
     def test_empty_vnet_history_uses_only_sftp_for_the_requested_range(self):
         self.vnet.history.return_value = []
         row = {"timestamp": "2026-09-14T09:00:00+08:00", "DO_Sensor": 0.0}
