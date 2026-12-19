@@ -22,15 +22,43 @@ class SftpFallbackTests(unittest.TestCase):
             main.settings, SFTP_HOST="test", SFTP_USERNAME="test", SFTP_PASSWORD="test",
         ))
 
-    def test_healthy_vnet_and_empty_data_do_not_contact_sftp(self):
+    def test_latest_prefers_vnet_then_falls_back_on_an_empty_result(self):
         self.vnet.latest.return_value = {"timestamp": "2026-12-14T09:00:00+08:00"}
-        with patch.object(main, "read_sftp_latest") as read:
+        backup = main.latest_response("semantan", {"timestamp": "2026-12-13T09:00:00+08:00"}, "sftp")
+        with patch.object(main, "read_sftp_latest", return_value=backup) as read:
             self.assertEqual(main.get_latest("semantan")["source"], "vnet")
-            self.vnet.latest.return_value = None
-            with self.assertRaises(HTTPException) as error:
-                main.get_latest("semantan")
-            self.assertEqual(error.exception.status_code, 404)
             read.assert_not_called()
+            self.vnet.latest.return_value = None
+            result = main.get_latest("semantan")
+            self.assertEqual(result["source"], "sftp")
+            self.assertTrue(result["fallback"])
+            self.assertEqual(result["sampledAt"], backup["sampledAt"])
+            read.assert_called_once_with("semantan")
+
+    def test_empty_vnet_history_uses_only_sftp_for_the_requested_range(self):
+        self.vnet.history.return_value = []
+        row = {"timestamp": "2026-09-14T09:00:00+08:00", "DO_Sensor": 0.0}
+        backup = main.history_response("semantan", "2026-09-14", "2026-09-14", [row], "sftp", [])
+        with patch.object(main, "read_sftp_history", return_value=backup):
+            result = main.get_by_date_range("semantan", "2026-09-14", "2026-09-14")
+        self.assertEqual(result["data"], [row])
+        self.assertEqual(result["source"], "sftp")
+        self.assertTrue(result["fallback"])
+
+    def test_unlinked_telum_cannot_fall_back_to_semantan_in_either_mode(self):
+        self.vnet.stations.return_value = {}
+        self.vnet.realtime.return_value = None
+        with patch.object(main, "read_sftp_latest") as latest, patch.object(main, "read_sftp_history") as history:
+            for backend in (self.vnet, None):
+                with patch.object(main, "vnet_data", backend):
+                    with self.assertRaises(HTTPException) as missing_latest:
+                        main.get_latest("telum")
+                    self.assertEqual(missing_latest.exception.status_code, 404)
+                    with self.assertRaises(HTTPException) as missing_history:
+                        main.get_by_date_range("telum", "2026-09-14", "2026-09-14")
+                    self.assertEqual(missing_history.exception.status_code, 404)
+            latest.assert_not_called()
+            history.assert_not_called()
 
     def test_quota_falls_back_and_reloads_share_sftp_response(self):
         self.vnet.latest.side_effect = VNetError("Budget reached", "429")

@@ -110,11 +110,9 @@ def validate_location(location: str):
         raise HTTPException(status_code=400, detail="Invalid location")
 
 
-def vnet_station(location: str):
-    station = vnet_data.stations().get(location)
-    if station is None:
+def validate_station(location: str):
+    if not any(station.id == location for station in STATIONS):
         raise HTTPException(status_code=400, detail="Invalid location")
-    return station
 
 
 def extract_date_from_filename(filename: str, prefix: str):
@@ -154,6 +152,8 @@ def get_stations():
     try:
         locations, source = available_feeds()
         supported = set(locations)
+        if source == "vnet":
+            supported.update(backup_locations())
     except VNetError:
         source = "unavailable"
         supported = set()
@@ -231,24 +231,45 @@ def get_favicon():
 
 @app.get("/latest")
 def get_latest(location: str = Query(..., example="semantan")):
-    if vnet_data is not None:
-        station = None
-        try:
-            station = vnet_station(location)
-            record = vnet_data.latest(location, station, allow_stale=False)
-        except VNetError:
-            cached = vnet_data.cached_latest(location, station) if station else None
-            backup = sftp_backup(location, ("latest", location), lambda: read_sftp_latest(location))
-            if backup and (cached is None or reading_time(backup["latest"]) > reading_time(cached)):
-                return backup
-            if cached is not None:
-                return {"location": location, "file": "", "latest": cached, "source": "vnet", "stale": True}
-            raise
-        if record is None:
-            raise HTTPException(status_code=404, detail="No valid data found")
-        return {"location": location, "file": "", "latest": record, "source": "vnet"}
+    validate_station(location)
+    if vnet_data is None:
+        if location in SFTP_BACKUP_LOCATIONS:
+            return read_sftp_latest(location)
+        raise HTTPException(status_code=404, detail="No historical feed")
 
-    return read_sftp_latest(location)
+    failure = None
+    cached = None
+    station = None
+    try:
+        station = vnet_data.stations().get(location)
+        record = vnet_data.latest(location, station, allow_stale=False) if station else None
+        if record is not None:
+            return latest_response(location, record, "vnet")
+    except VNetError as exc:
+        failure = exc
+        cached = vnet_data.cached_latest(location, station) if station else None
+
+    backup = sftp_backup(location, ("latest", location), lambda: read_sftp_latest(location))
+    if backup and (cached is None or reading_time(backup["latest"]) > reading_time(cached)):
+        return {**backup, "fallback": True}
+    if cached is not None:
+        return latest_response(location, cached, "vnet", stale=True)
+    if failure is not None:
+        raise failure
+    raise HTTPException(status_code=404, detail="No historical sample")
+
+
+def latest_response(location, record, source, *, file="", stale=False):
+    return {
+        "location": location,
+        "file": file,
+        "latest": record,
+        "kind": "historical",
+        "source": source,
+        "sampledAt": record["timestamp"],
+        "servedAt": datetime.now(MALAYSIA_TIME).isoformat(),
+        "stale": stale,
+    }
 
 
 def read_sftp_latest(location):
@@ -284,7 +305,7 @@ def read_sftp_latest(location):
 
         for row in reversed(data):
             if is_valid_row(row):
-                return {"location": location, "file": filename, "latest": row, "source": "sftp"}
+                return latest_response(location, row, "sftp", file=filename)
 
     raise HTTPException(status_code=404, detail="No valid data found in any file")
 
@@ -301,8 +322,7 @@ def get_by_date_range(
     end: str = Query(..., example="2026-02-24"),
 ):
 
-    if vnet_data is None:
-        validate_location(location)
+    validate_station(location)
 
     try:
         start_date = datetime.strptime(start, "%Y-%m-%d")
@@ -319,30 +339,28 @@ def get_by_date_range(
         raise HTTPException(status_code=400, detail="Maximum range is 30 days")
 
     if vnet_data is not None:
+        failure = None
         try:
-            station = vnet_station(location)
-            records = vnet_data.history(location, station, start_date.date(), end_date.date())
-        except VNetError:
-            backup = sftp_backup(
-                location, ("history", location, start_date, end_date),
-                lambda: read_sftp_history(location, start, end, start_date, end_date),
-            )
-            if backup is not None:
-                return backup
-            raise
-        if not records:
-            raise HTTPException(status_code=404, detail="No data found in range")
-        return {
-            "location": location,
-            "start": start,
-            "end": end,
-            "files_used": [],
-            "total_rows": len(records),
-            "data": records,
-            "source": "vnet",
-        }
+            station = vnet_data.stations().get(location)
+            records = vnet_data.history(location, station, start_date.date(), end_date.date()) if station else []
+            if records:
+                return history_response(location, start, end, records, "vnet", [])
+        except VNetError as exc:
+            failure = exc
 
-    return read_sftp_history(location, start, end, start_date, end_date)
+        backup = sftp_backup(
+            location, ("history", location, start_date, end_date),
+            lambda: read_sftp_history(location, start, end, start_date, end_date),
+        )
+        if backup is not None:
+            return {**backup, "fallback": True}
+        if failure is not None:
+            raise failure
+        raise HTTPException(status_code=404, detail="No data found in range")
+
+    if location in SFTP_BACKUP_LOCATIONS:
+        return read_sftp_history(location, start, end, start_date, end_date)
+    raise HTTPException(status_code=404, detail="No historical feed")
 
 
 def read_sftp_history(location, start, end, start_date, end_date):
@@ -375,12 +393,18 @@ def read_sftp_history(location, start, end, start_date, end_date):
     if not all_data:
         raise HTTPException(status_code=404, detail="No data found in range")
 
+    return history_response(location, start, end, all_data, "sftp", files_used)
+
+
+def history_response(location, start, end, records, source, files_used):
     return {
         "location": location,
         "start": start,
         "end": end,
         "files_used": files_used,
-        "total_rows": len(all_data),
-        "data": all_data,
-        "source": "sftp",
+        "total_rows": len(records),
+        "data": records,
+        "kind": "historical",
+        "source": source,
+        "servedAt": datetime.now(MALAYSIA_TIME).isoformat(),
     }

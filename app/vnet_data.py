@@ -276,6 +276,7 @@ class VNetData:
         result = defaultdict(list)
         for timestamp in sorted(readings):
             day = timestamp.date()
-            if start <= day <= end:
-                result[day].append(readings[timestamp])
+            row = readings[timestamp]
+            if start <= day <= end and any(row[field] is not None for field in station.tags):
+                result[day].append(row)
         return result

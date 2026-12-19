@@ -1,4 +1,5 @@
 import csv
+import math
 from datetime import datetime
 
 from app.vnet_client import MALAYSIA_TIME
@@ -8,8 +9,9 @@ EXPECTED_COLUMNS = 21
 
 def safe_float(value):
     try:
-        return float(value)
-    except:
+        number = float(value)
+        return number if math.isfinite(number) else None
+    except (TypeError, ValueError, OverflowError):
         return None
 
 
